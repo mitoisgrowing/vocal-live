@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOCAL LIVE</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<header class="titlebar" id="titlebar">
+  <div class="brand"><img src="logo.svg" alt="">VOCAL<span>LIVE</span></div>
+  <div class="pills">
+    <button class="pill" id="devicePill" title="Ajustes de audio"><i class="dot" id="deviceDot"></i><span id="deviceName">—</span></button>
+    <span class="pill mono" id="ratePill">—</span>
+    <span class="pill mono" id="bufPill">—</span>
+    <span class="pill mono" id="latPill">—</span>
+    <span class="pill mono" id="cpuPill">CPU —</span>
+    <button class="pill" id="discordPill" title="Salida a Discord"><i class="dot" id="discordDot"></i>Discord</button>
+  </div>
+  <div class="tb-right">
+    <button class="rec" id="recBtn" title="Grabar lo que oye Discord"><i></i><span id="recText">Grabar</span></button>
+    <select id="presetSelect" title="Cargar preset"><option value="">Presets</option></select>
+    <button class="tb-btn" id="savePreset" title="Guardar preset">Guardar</button>
+    <div class="winctl">
+      <button data-win="minimise" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+      <button data-win="maximise" title="Maximizar"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1"/></svg></button>
+      <button data-win="close" class="close" title="Cerrar"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button>
+    </div>
+  </div>
+</header>
+
+<div class="app">
+  <aside class="library">
+    <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><input id="search" placeholder="Buscar plugin" autocomplete="off" spellcheck="false"><kbd>Ctrl K</kbd></div>
+    <div class="chips"><button class="chip on" data-filter="fx">Efectos</button><button class="chip" data-filter="all">Todos</button><span class="count" id="pluginCount"></span></div>
+    <div class="scan" id="scan" hidden><div class="scan-track"><div class="scan-fill" id="scanFill"></div></div><span id="scanText"></span></div>
+    <ul class="plist" id="pluginList"></ul>
+    <div class="empty" id="pluginEmpty" hidden>Aún no hay plugins.<br><button class="link" id="scanNow">Escanear ahora</button></div>
+    <p class="lib-hint">Arrastra al lienzo. Suéltalo sobre un cable para meterlo en medio.</p>
+  </aside>
+
+  <main class="canvas" id="canvas">
+    <div class="world" id="world">
+      <svg class="wires" id="wires"><path class="wire temp" id="tempWire" d=""/></svg>
+      <div id="nodes"></div>
+    </div>
+    <div class="canvas-tools">
+      <button class="tool" id="addMusic" title="Añadir música de fondo">+ Música</button>
+      <button class="tool" id="addDuck" title="Bajar algo cuando suena otra cosa (sidechain)">+ Ducker</button>
+      <button class="tool" id="addGain" title="Añadir nodo de ganancia">+ Ganancia</button>
+      <button class="tool" id="fitView" title="Encajar vista">Encajar</button>
+      <span class="zoom mono" id="zoomLabel">100%</span>
+    </div>
+  </main>
+</div>
+
+<div class="sheet" id="settings" hidden>
+  <div class="sheet-panel">
+    <h2>Audio</h2>
+    <label class="field">Driver<select id="deviceType"></select></label>
+    <label class="field">Interfaz<select id="deviceSel"></select></label>
+    <div class="row">
+      <label class="field">Frecuencia<select id="rateSel"></select></label>
+      <label class="field">Buffer<select id="bufSel"></select></label>
+    </div>
+    <p class="hint err" id="deviceError"></p>
+    <h2>Discord</h2>
+    <label class="field">Micrófono virtual<select id="discordSel"></select></label>
+    <p class="hint">En Discord elige <b>CABLE Output</b> como micrófono y apaga supresión de ruido, cancelación de eco y ganancia automática.</p>
+    <h2>Plugins</h2>
+    <div class="row"><button class="tb-btn" id="rescan">Buscar plugins nuevos</button><button class="tb-btn" id="unblacklist">Reintentar excluidos (<span id="blCount">0</span>)</button></div>
+    <button class="done" data-close>Listo</button>
+  </div>
+</div>
+
+<div class="sheet" id="nameSheet" hidden>
+  <form class="sheet-panel small" id="nameForm">
+    <h2>Guardar preset</h2>
+    <input class="text" id="nameInput" maxlength="60" autocomplete="off" spellcheck="false" placeholder="Nombre del preset">
+    <div class="row"><button type="button" class="tb-btn" data-close>Cancelar</button><button type="submit" class="done">Guardar</button></div>
+  </form>
+</div>
+
+<div class="menu" id="menu" role="listbox" hidden></div>
+<div class="dragghost" id="ghost" hidden></div>
+<div class="toast" id="toast"></div>
+<script src="app.js"></script>
+</body>
+</html>

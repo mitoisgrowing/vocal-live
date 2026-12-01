@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0.6" y2="1">
+      <stop offset="0" stop-color="#ff9a52"/>
+      <stop offset="0.55" stop-color="#ff5a36"/>
+      <stop offset="1" stop-color="#d92d4a"/>
+    </linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.28"/>
+      <stop offset="0.5" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.82"/>
+    </linearGradient>
+  </defs>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#bg)"/>
+  <rect x="32" y="32" width="960" height="960" rx="224" fill="url(#gloss)"/>
+  <!-- waveform bars that read as a V -->
+  <g fill="url(#bar)">
+    <rect x="232" y="268" width="72" height="420" rx="36"/>
+    <rect x="352" y="358" width="72" height="420" rx="36"/>
+    <rect x="476" y="468" width="72" height="320" rx="36"/>
+    <rect x="600" y="358" width="72" height="420" rx="36"/>
+    <rect x="720" y="268" width="72" height="420" rx="36"/>
+  </g>
+  <!-- live dot -->
+  <circle cx="512" cy="300" r="52" fill="#fff"/>
+</svg>
