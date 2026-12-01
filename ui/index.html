@@ -8,24 +8,31 @@
 </head>
 <body>
 <header class="titlebar" id="titlebar">
-  <div class="brand"><img src="logo.svg" alt="">VOCAL<span>LIVE</span></div>
+  <div class="brand"><img src="logo.svg" alt=""><span class="brand-t">VOCAL<span>LIVE</span></span></div>
+  <button class="proj" id="projBtn" title="Proyectos"><span id="projName">—</span><svg viewBox="0 0 10 6"><path d="M1 1l4 4 4-4"/></svg></button>
+  <div class="seg" id="viewSeg" role="tablist">
+    <button data-view="tracks" class="on">Pistas</button><button data-view="mix">Mezcla</button><button data-view="fx">Efectos</button><button data-view="an">Análisis</button>
+    <i class="seg-thumb"></i>
+  </div>
+  <div class="transport">
+    <button class="tp" id="tpStop" title="Parar · vuelve al inicio si ya está parado (Inicio)"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg></button>
+    <button class="tp tplay" id="tpPlay" title="Reproducir / pausa (Espacio)"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg></button>
+    <button class="tp trec" id="tpRec" title="Grabar en las pistas armadas (R)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/></svg></button>
+    <button class="tp" id="tpLoop" title="Bucle (L) · Mayús + arrastrar en la regla para dibujarlo"><svg viewBox="0 0 24 24"><path d="M17 3l3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13"/><path d="M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/></svg></button>
+    <div class="clock"><span class="mono" id="clockTime">0:00.0</span><span class="mono sub" id="clockBars">1.1</span></div>
+    <label class="bpm" title="Tempo"><input id="bpmInput" type="number" min="30" max="300" step="1" value="120"><span>BPM</span></label>
+    <button class="tp small" id="tpMetro" title="Metrónomo (solo lo oyes tú)"><svg viewBox="0 0 24 24"><path d="M9 3h6l4 18H5z"/><path d="M12 15l5-8"/></svg></button>
+  </div>
   <div class="pills">
     <button class="pill" id="devicePill" title="Ajustes de audio"><i class="dot" id="deviceDot"></i><span id="deviceName">—</span></button>
-    <span class="pill mono" id="ratePill">—</span>
-    <span class="pill mono" id="bufPill">—</span>
-    <span class="pill mono" id="latPill">—</span>
+    <span class="pill mono" id="latPill" title="Latencia de ida y vuelta">—</span>
     <span class="pill mono" id="cpuPill">CPU —</span>
-    <button class="pill" id="discordPill" title="Salida a Discord"><i class="dot" id="discordDot"></i>Discord</button>
+    <button class="pill" id="discordPill" title="Salida virtual (Discord, OBS, directos)"><i class="dot" id="discordDot"></i>Salida virtual</button>
   </div>
-  <div class="tb-right">
-    <button class="rec" id="recBtn" title="Grabar lo que oye Discord"><i></i><span id="recText">Grabar</span></button>
-    <select id="presetSelect" title="Cargar preset"><option value="">Presets</option></select>
-    <button class="tb-btn" id="savePreset" title="Guardar preset">Guardar</button>
-    <div class="winctl">
-      <button data-win="minimise" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
-      <button data-win="maximise" title="Maximizar"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1"/></svg></button>
-      <button data-win="close" class="close" title="Cerrar"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button>
-    </div>
+  <div class="winctl">
+    <button data-win="minimise" title="Minimizar"><svg viewBox="0 0 10 10"><path d="M1 5h8"/></svg></button>
+    <button data-win="maximise" title="Maximizar"><svg viewBox="0 0 10 10"><rect x="1.5" y="1.5" width="7" height="7" rx="1"/></svg></button>
+    <button data-win="close" class="close" title="Cerrar"><svg viewBox="0 0 10 10"><path d="M2 2l6 6M8 2L2 8"/></svg></button>
   </div>
 </header>
 
@@ -36,21 +43,74 @@
     <div class="scan" id="scan" hidden><div class="scan-track"><div class="scan-fill" id="scanFill"></div></div><span id="scanText"></span></div>
     <ul class="plist" id="pluginList"></ul>
     <div class="empty" id="pluginEmpty" hidden>Aún no hay plugins.<br><button class="link" id="scanNow">Escanear ahora</button></div>
-    <p class="lib-hint">Arrastra al lienzo. Suéltalo sobre un cable para meterlo en medio.</p>
+    <p class="lib-hint" id="libHint">Arrastra un plugin a una pista o al lienzo de Efectos.</p>
   </aside>
 
-  <main class="canvas" id="canvas">
-    <div class="world" id="world">
-      <svg class="wires" id="wires"><path class="wire temp" id="tempWire" d=""/></svg>
-      <div id="nodes"></div>
-    </div>
-    <div class="canvas-tools">
-      <button class="tool" id="addMusic" title="Añadir música de fondo">+ Música</button>
-      <button class="tool" id="addDuck" title="Bajar algo cuando suena otra cosa (sidechain)">+ Ducker</button>
-      <button class="tool" id="addGain" title="Añadir nodo de ganancia">+ Ganancia</button>
-      <button class="tool" id="fitView" title="Encajar vista">Encajar</button>
-      <span class="zoom mono" id="zoomLabel">100%</span>
-    </div>
+  <main class="stage">
+    <!-- PISTAS -->
+    <section class="view tracks on" id="viewTracks">
+      <div class="arr" id="arr">
+        <div class="arr-corner">
+          <button class="mini-btn" data-add="voice" title="Pista con micro">+ Voz</button>
+          <button class="mini-btn" data-add="audio" title="Pista para instrumentales y audio">+ Audio</button>
+          <button class="mini-btn" data-add="return" title="Retorno para reverb o delay">+ Retorno</button>
+        </div>
+        <div class="ruler" id="ruler"><canvas id="rulerCanvas"></canvas><div class="loopband" id="loopBand" title="Arrastra para mover el bucle · bordes para cambiarlo"><i class="lb-edge l"></i><i class="lb-edge r"></i></div></div>
+        <div class="heads" id="heads"></div>
+        <div class="lanes" id="lanes"><div class="lanes-inner" id="lanesInner"></div><div class="playhead" id="playhead"></div></div>
+      </div>
+      <div class="arr-foot">
+        <button class="tool" id="importBtn" title="Importar audio en la pista elegida, en el cursor">Importar audio</button>
+        <button class="tool toggle-btn on" id="snapBtn" title="Ajustar a los tiempos (mantén Alt para mover libre)">Ajustar</button>
+        <span class="foot-hint">Arrastra clips · bordes para recortar · esquinas para fundidos · S divide · clic derecho para más</span>
+        <label class="zoomer" title="Zoom (Ctrl + rueda)"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6"/></svg><input type="range" id="zoomRange" min="0" max="100" value="35"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4M8 11h6M11 8v6"/></svg></label>
+      </div>
+    </section>
+
+    <!-- MEZCLA -->
+    <section class="view mix" id="viewMix">
+      <div class="strips" id="strips"></div>
+    </section>
+
+    <!-- ANÁLISIS -->
+    <section class="view an" id="viewAn">
+      <div class="an-grid">
+        <div class="an-card an-spec"><div class="an-h">Espectro <span>máster</span></div><canvas id="anSpec"></canvas></div>
+        <div class="an-card an-sgram"><div class="an-h">Espectrograma</div><canvas id="anSgram"></canvas></div>
+        <div class="an-card an-lufs"><div class="an-h">Sonoridad <span>LUFS</span><button class="mini-btn" id="anReset" title="Reinicia la integrada y los clips">Reiniciar</button></div>
+          <div class="lufs-row"><div><b id="luM">—</b><small>Momentánea</small></div><div><b id="luS">—</b><small>Corta (3 s)</small></div><div class="big"><b id="luI">—</b><small>Integrada</small></div></div>
+          <p class="an-note" id="luHint">Streams y Spotify ≈ −14 LUFS · directo en sala ≈ −10</p></div>
+        <div class="an-card an-levels"><div class="an-h">Niveles <span>pico · RMS (dBFS)</span></div>
+          <div class="lvl" data-ch="0"><span>L</span><div class="lvl-bar"><i class="rms"></i><i class="pk"></i><i class="hold"></i></div><output>—</output></div>
+          <div class="lvl" data-ch="1"><span>R</span><div class="lvl-bar"><i class="rms"></i><i class="pk"></i><i class="hold"></i></div><output>—</output></div>
+          <div class="clips-row">Saturaciones <b id="anClips">0</b></div></div>
+        <div class="an-card an-phase"><div class="an-h">Fase <span>correlación</span></div>
+          <div class="corr"><div class="corr-track"><i id="corrNeedle"></i></div><div class="corr-scale"><span>−1</span><span>0</span><span>+1</span></div></div>
+          <div class="an-kv"><span>Correlación</span><b id="corrVal">—</b></div><div class="an-kv"><span>Anchura estéreo</span><b id="widthVal">—</b></div></div>
+        <div class="an-card an-scope"><div class="an-h">Campo estéreo</div><canvas id="anScope"></canvas></div>
+      </div>
+    </section>
+
+    <!-- EFECTOS -->
+    <section class="view canvas" id="canvas">
+      <div class="fx-bar">
+        <label class="fx-track">Pista<select id="fxTrack"></select></label>
+        <span class="fx-sep"></span>
+        <label class="fx-track">Cadena<select id="presetSelect"><option value="">Cargar cadena…</option></select></label>
+        <button class="tb-btn" id="savePreset" title="Guarda todos los nodos, cables y ajustes de esta pista">Guardar cadena</button>
+      </div>
+      <div class="world" id="world">
+        <svg class="wires" id="wires"><path class="wire temp" id="tempWire" d=""/></svg>
+        <div id="nodes"></div>
+      </div>
+      <div class="canvas-tools">
+        <button class="tool" id="addMusic" title="Añadir música de fondo">+ Música</button>
+        <button class="tool" id="addDuck" title="Bajar algo cuando suena otra cosa (sidechain)">+ Ducker</button>
+        <button class="tool" id="addGain" title="Añadir nodo de ganancia">+ Ganancia</button>
+        <button class="tool" id="fitView" title="Encajar vista">Encajar</button>
+        <span class="zoom mono" id="zoomLabel">100%</span>
+      </div>
+    </section>
   </main>
 </div>
 
@@ -64,9 +124,9 @@
       <label class="field">Buffer<select id="bufSel"></select></label>
     </div>
     <p class="hint err" id="deviceError"></p>
-    <h2>Discord</h2>
-    <label class="field">Micrófono virtual<select id="discordSel"></select></label>
-    <p class="hint">En Discord elige <b>CABLE Output</b> como micrófono y apaga supresión de ruido, cancelación de eco y ganancia automática.</p>
+    <h2>Salida virtual</h2>
+    <label class="field">Dispositivo (VB-Cable, Voicemeeter…)<select id="discordSel"></select></label>
+    <p class="hint">En Discord, OBS o tu app de directos elige <b>CABLE Output</b> como micrófono. En Discord apaga supresión de ruido, eco y ganancia automática.</p>
     <h2>Plugins</h2>
     <div class="row"><button class="tb-btn" id="rescan">Buscar plugins nuevos</button><button class="tb-btn" id="unblacklist">Reintentar excluidos (<span id="blCount">0</span>)</button></div>
     <button class="done" data-close>Listo</button>
@@ -75,13 +135,14 @@
 
 <div class="sheet" id="nameSheet" hidden>
   <form class="sheet-panel small" id="nameForm">
-    <h2>Guardar preset</h2>
-    <input class="text" id="nameInput" maxlength="60" autocomplete="off" spellcheck="false" placeholder="Nombre del preset">
-    <div class="row"><button type="button" class="tb-btn" data-close>Cancelar</button><button type="submit" class="done">Guardar</button></div>
+    <h2 id="nameTitle">Nombre</h2>
+    <input class="text" id="nameInput" maxlength="60" autocomplete="off" spellcheck="false">
+    <div class="row"><button type="button" class="tb-btn" data-close>Cancelar</button><button type="submit" class="done" id="nameOk">Guardar</button></div>
   </form>
 </div>
 
 <div class="menu" id="menu" role="listbox" hidden></div>
+<div class="menu pop" id="pop" hidden></div>
 <div class="dragghost" id="ghost" hidden></div>
 <div class="toast" id="toast"></div>
 <script src="app.js"></script>

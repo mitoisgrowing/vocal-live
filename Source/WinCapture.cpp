@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <psapi.h>
 #include <vector>
 #include <cstdint>
 
@@ -27,4 +28,12 @@ bool vlCaptureScreen (int x, int y, int w, int h, std::vector<uint32_t>& out)
     DeleteDC (mem);
     ReleaseDC (nullptr, screen);
     return ok;
+}
+
+// Private bytes of this process in MB (what the app itself costs, plugins included).
+int vlProcessMemoryMB()
+{
+    PROCESS_MEMORY_COUNTERS_EX pmc {};
+    if (! K32GetProcessMemoryInfo (GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS*) &pmc, sizeof (pmc))) return 0;
+    return (int) (pmc.PrivateUsage / (1024 * 1024));
 }

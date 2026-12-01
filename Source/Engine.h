@@ -60,23 +60,231 @@ struct Meter
 };
 
 //==============================================================================
-// Mic: picks one hardware input channel, applies gain, duplicates it to stereo.
-struct MicNode final : SimpleNode
+// Timeline transport. The message thread asks (seek/play), the audio thread owns the position.
+struct Transport
 {
-    const juce::String getName() const override { return "Mic"; }
-    std::atomic<int> channel { 0 };
-    std::atomic<float> gain { 1.0f };
-    Meter meter;
-    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+    std::atomic<bool> playing { false }, recording { false }, looping { false }, metronome { false };
+    std::atomic<juce::int64> pos { 0 }, seekTo { -1 }, loopStart { 0 }, loopEnd { 0 };
+    std::atomic<double> bpm { 120 }, sampleRate { 48000 };
+    // Snapshot taken by the audio thread at the start of each block; every node in that block sees the same values.
+    juce::int64 blockPos = 0;
+    bool blockPlaying = false, blockRecording = false;
+
+    void beginBlock()
     {
-        const int n = b.getNumSamples(), ch = juce::jlimit (0, b.getNumChannels() - 1, channel.load());
-        if (ch != 0) b.copyFrom (0, 0, b, ch, 0, n);
-        b.applyGain (0, 0, n, gain);
-        meter.push (b, n);  // pre-chain level, mono
-        if (b.getNumChannels() > 1) b.copyFrom (1, 0, b, 0, 0, n);
+        if (auto s = seekTo.exchange (-1); s >= 0) pos = s;
+        blockPos = pos; blockPlaying = playing; blockRecording = recording && blockPlaying;
+    }
+    void endBlock (int n)
+    {
+        if (! blockPlaying) return;
+        auto p = blockPos + n;
+        // shortcut: loops wrap on block boundaries (<= 1 block late, ~3 ms at 128); upgrade to sample-exact if audible
+        if (looping && ! blockRecording && loopEnd > loopStart && p >= loopEnd) p = loopStart + (p - loopEnd) % juce::jmax ((juce::int64) 1, loopEnd - loopStart);
+        pos = p;
     }
 };
 
+// Automation: breakpoints (timeline sample, 0..1) driving a plugin parameter, a track fader or its pan.
+struct AutoPoint { juce::int64 t; float v; };
+struct AutoRT
+{
+    juce::AudioProcessorParameter* param = nullptr;  // plugin parameter, or
+    std::atomic<float>* target = nullptr;            // track volume (kind 1) / pan (kind 2)
+    int kind = 0;
+    std::vector<AutoPoint> pts;
+    static float valueAt (const std::vector<AutoPoint>& p, juce::int64 t)
+    {
+        if (p.empty()) return 0;
+        if (t <= p.front().t) return p.front().v;
+        if (t >= p.back().t) return p.back().v;
+        auto it = std::upper_bound (p.begin(), p.end(), t, [] (juce::int64 x, const AutoPoint& q) { return x < q.t; });
+        const auto& b = *it; const auto& a = *(it - 1);
+        return a.v + (b.v - a.v) * (float) (t - a.t) / (float) juce::jmax ((juce::int64) 1, b.t - a.t);
+    }
+};
+using AutoList = std::vector<AutoRT>;
+
+// Wraps the graph player so the transport advances exactly once per audio block.
+struct EngineCallback final : juce::AudioIODeviceCallback
+{
+    EngineCallback (juce::AudioProcessorPlayer& p, Transport& t) : player (p), transport (t) {}
+    std::shared_ptr<const AutoList> autos;  // swapped atomically by the message thread
+    void audioDeviceIOCallbackWithContext (const float* const* in, int nin, float* const* out, int nout, int n,
+                                           const juce::AudioIODeviceCallbackContext& ctx) override
+    {
+        transport.beginBlock();
+        if (transport.blockPlaying)
+            if (auto list = std::atomic_load (&autos))
+                for (auto& a : *list)
+                {
+                    const float v = AutoRT::valueAt (a.pts, transport.blockPos);
+                    if (a.param) a.param->setValue (v);
+                    else if (a.target) a.target->store (a.kind == 1 ? juce::Decibels::decibelsToGain (-60.0f + v * 66.0f, -60.0f) : v * 2.0f - 1.0f);
+                }
+        player.audioDeviceIOCallbackWithContext (in, nin, out, nout, n, ctx);
+        transport.endBlock (n);
+    }
+    void audioDeviceAboutToStart (juce::AudioIODevice* d) override { transport.sampleRate = d->getCurrentSampleRate(); player.audioDeviceAboutToStart (d); }
+    void audioDeviceStopped() override { player.audioDeviceStopped(); }
+    void audioDeviceError (const juce::String& e) override { player.audioDeviceError (e); }
+    juce::AudioProcessorPlayer& player;
+    Transport& transport;
+};
+
+// WAV writer fed from the audio thread; the disk work happens on a shared background thread.
+struct Recorder
+{
+    juce::TimeSliceThread* thread = nullptr;
+    std::atomic<juce::int64> frames { 0 };
+
+    bool start (const juce::File& f, double sr, int channels)
+    {
+        stop();
+        if (! thread) return false;
+        f.getParentDirectory().createDirectory();
+        auto stream = f.createOutputStream();
+        if (! stream) return false;
+        juce::WavAudioFormat wav;
+        auto* w = wav.createWriterFor (stream.get(), sr, (unsigned int) channels, 24, {}, 0);
+        if (! w) return false;
+        stream.release();  // the writer owns it now
+        auto tw = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (w, *thread, 1 << 16);
+        frames = 0;
+        const juce::SpinLock::ScopedLockType lock (writerLock);
+        writer = std::move (tw);
+        return true;
+    }
+    juce::int64 stop()  // flushes and closes the file; returns the frames written
+    {
+        std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
+        { const juce::SpinLock::ScopedLockType lock (writerLock); old = std::move (writer); }
+        old.reset();
+        return frames;
+    }
+    bool active() { const juce::SpinLock::ScopedLockType lock (writerLock); return writer != nullptr; }
+    void write (const float* const* data, int n)  // audio thread: never blocks
+    {
+        const juce::SpinLock::ScopedTryLockType lock (writerLock);
+        if (lock.isLocked() && writer && writer->write (data, n)) frames += n;
+    }
+    ~Recorder() { stop(); }
+
+private:
+    juce::SpinLock writerLock;
+    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
+};
+
+// A clip on the timeline, read straight from a memory-mapped WAV (the OS pages it in; no private RAM).
+struct ClipData
+{
+    juce::int64 start = 0, length = 0, offset = 0, fadeIn = 0, fadeOut = 0;
+    float gain = 1;
+    int curveIn = 1, curveOut = 1;  // 0 linear, 1 smooth (ease in-out), 2 exponential
+    std::shared_ptr<juce::MemoryMappedAudioFormatReader> reader;
+
+    static float shape (float x, int curve)
+    {
+        x = juce::jlimit (0.0f, 1.0f, x);
+        return curve == 0 ? x : curve == 2 ? x * x : x * x * (3.0f - 2.0f * x);
+    }
+    float envelope (juce::int64 t) const  // t = sample position inside the clip
+    {
+        float g = gain;
+        if (fadeIn > 0 && t < fadeIn) g *= shape ((float) t / (float) fadeIn, curveIn);
+        if (fadeOut > 0 && t > length - fadeOut) g *= shape ((float) (length - t) / (float) fadeOut, curveOut);
+        return g;
+    }
+};
+using ClipList = std::vector<ClipData>;
+
+//==============================================================================
+// Head of a track: live input (one hardware channel, a stereo pair, or the sends feeding a return) plus its clips.
+struct TrackInNode final : SimpleNode
+{
+    const juce::String getName() const override { return "TrackIn"; }
+    Transport* transport = nullptr;
+    std::atomic<int> inputMode { 1 };  // 0 none, 1 mono (channel 0 doubled), 2 stereo
+    std::atomic<bool> monitor { true }, armed { false }, recordWet { false };
+    std::atomic<float> gain { 1.0f };
+    Meter meter;
+    Recorder rec;  // dry take
+
+    void setClips (std::shared_ptr<const ClipList> c) { std::atomic_store (&clips, std::move (c)); }
+    std::shared_ptr<const ClipList> getClips() const { return std::atomic_load (&clips); }
+
+    void prepareToPlay (double, int bs) override { tmp.setSize (2, juce::jmax (bs, 2048)); }
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+    {
+        const int n = b.getNumSamples(), chans = b.getNumChannels(), mode = inputMode;
+        if (mode == 0) b.clear();
+        else
+        {
+            if (mode == 1 && chans > 1) b.copyFrom (1, 0, b, 0, 0, n);
+            b.applyGain (gain);
+        }
+        meter.push (b, n);
+        const bool rolling = transport && transport->blockPlaying;
+        if (rolling && transport->blockRecording && armed && ! recordWet && mode != 0) rec.write (b.getArrayOfReadPointers(), n);
+        if (! monitor) b.clear();
+        if (! rolling) return;
+        auto list = getClips();
+        if (! list) return;
+        const auto pos = transport->blockPos;
+        for (auto& c : *list)
+        {
+            const auto s0 = juce::jmax (pos, c.start), s1 = juce::jmin (pos + n, c.start + c.length);
+            if (s1 <= s0 || ! c.reader) continue;
+            const int count = (int) juce::jmin ((juce::int64) tmp.getNumSamples(), s1 - s0);
+            const auto t0 = s0 - c.start;
+            c.reader->read (&tmp, 0, count, c.offset + t0, true, true);
+            const bool fading = (c.fadeIn > 0 && t0 < c.fadeIn) || (c.fadeOut > 0 && t0 + count > c.length - c.fadeOut);
+            for (int ch = 0; ch < juce::jmin (2, chans); ++ch)
+            {
+                if (! fading) { b.addFrom (ch, (int) (s0 - pos), tmp, ch, 0, count, c.gain); continue; }
+                auto* dst = b.getWritePointer (ch, (int) (s0 - pos));
+                auto* src = tmp.getReadPointer (ch);
+                for (int i = 0; i < count; ++i) dst[i] += src[i] * c.envelope (t0 + i);
+            }
+        }
+    }
+
+private:
+    std::shared_ptr<const ClipList> clips;
+    juce::AudioBuffer<float> tmp { 2, 2048 };
+};
+
+// Tail of a track: fader, balance, mute/solo, meter, and the "with effects" take.
+struct TrackOutNode final : SimpleNode
+{
+    const juce::String getName() const override { return "TrackOut"; }
+    Transport* transport = nullptr;
+    TrackInNode* head = nullptr;
+    std::atomic<bool>* anySolo = nullptr;
+    std::atomic<float> volume { 1.0f }, pan { 0.0f };
+    std::atomic<bool> mute { false }, solo { false }, soloSafe { false };
+    Meter meter;
+    Recorder rec;  // wet take (post effects, pre fader)
+
+    void prepareToPlay (double sr, int) override { for (auto* s : { &gl, &gr }) { s->reset (sr, 0.03); s->setCurrentAndTargetValue (1); } }
+    void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+    {
+        const int n = b.getNumSamples();
+        if (transport && transport->blockRecording && head && head->armed && head->recordWet) rec.write (b.getArrayOfReadPointers(), n);
+        const bool silent = mute || (anySolo && *anySolo && ! solo && ! soloSafe);
+        const float v = silent ? 0.0f : volume.load(), p = pan;
+        gl.setTargetValue (v * (p > 0 ? 1 - p : 1));
+        gr.setTargetValue (v * (p < 0 ? 1 + p : 1));
+        gl.applyGain (b.getWritePointer (0), n);
+        if (b.getNumChannels() > 1) gr.applyGain (b.getWritePointer (1), n);
+        meter.push (b, n);
+    }
+
+private:
+    juce::LinearSmoothedValue<float> gl, gr;
+};
+
+//==============================================================================
 //==============================================================================
 // Second output (Voicemeeter / VB-Cable) runs on its own clock. A FIFO plus a tiny,
 // fill-level-driven resampling ratio keeps it from drifting into clicks.
@@ -158,57 +366,95 @@ struct GainNode final : SimpleNode, HasGain
 };
 
 //==============================================================================
-// Final node: output gain, meters, feeds Discord, optionally mutes local monitoring.
-struct TapNode final : SimpleNode
+// Lock-free copy of the master for the analyzer (spectrum, LUFS, phase). Only fills while the Análisis view is open.
+struct AnalyzerTap
 {
-    const juce::String getName() const override { return "Out"; }
+    static constexpr int cap = 1 << 16;
+    juce::AbstractFifo fifo { cap };
+    juce::AudioBuffer<float> ring { 2, cap };
+    std::atomic<bool> enabled { false };
+    void push (const juce::AudioBuffer<float>& b, int n)  // audio thread
+    {
+        if (! enabled || fifo.getFreeSpace() < n) return;
+        int s1, n1, s2, n2;
+        fifo.prepareToWrite (n, s1, n1, s2, n2);
+        for (int c = 0; c < 2; ++c)
+        {
+            const int src = juce::jmin (c, b.getNumChannels() - 1);
+            if (n1 > 0) ring.copyFrom (c, s1, b, src, 0, n1);
+            if (n2 > 0) ring.copyFrom (c, s2, b, src, n1, n2);
+        }
+        fifo.finishedWrite (n1 + n2);
+    }
+    int pull (juce::AudioBuffer<float>& dst)  // message thread
+    {
+        const int n = juce::jmin (fifo.getNumReady(), dst.getNumSamples());
+        int s1, n1, s2, n2;
+        fifo.prepareToRead (n, s1, n1, s2, n2);
+        for (int c = 0; c < 2; ++c)
+        {
+            if (n1 > 0) dst.copyFrom (c, 0, ring, c, s1, n1);
+            if (n2 > 0) dst.copyFrom (c, n1, ring, c, s2, n2);
+        }
+        fifo.finishedRead (n1 + n2);
+        return n1 + n2;
+    }
+};
+
+//==============================================================================
+// Master: everything sums here. Feeds Discord and the mix recorder; the metronome is added after, so only you hear it.
+struct MasterNode final : SimpleNode
+{
+    const juce::String getName() const override { return "Master"; }
     std::atomic<float> gain { 1.0f };
     std::atomic<bool> monitor { true };
     Meter meter;
     DiscordOut* discord = nullptr;
+    Transport* transport = nullptr;
+    Recorder rec;  // whole mix (what Discord hears)
+    AnalyzerTap* analyzer = nullptr;
+
+    void prepareToPlay (double rate, int) override { sr = rate; clickLeft = 0; }
     void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
     {
         const int n = b.getNumSamples();
         b.applyGain (gain);
         meter.push (b, n);
         if (discord) discord->push (b, n);
-        {
-            const juce::SpinLock::ScopedTryLockType lock (writerLock);
-            if (lock.isLocked() && writer) writer->write (b.getArrayOfReadPointers(), n);
-        }
+        rec.write (b.getArrayOfReadPointers(), n);
+        if (analyzer) analyzer->push (b, n);
         if (! monitor) b.clear();
+        if (transport && transport->blockPlaying && transport->metronome) addClick (b, n);
     }
-
-    // Session recording (what Discord hears) to a WAV on a background thread.
-    bool startRecording (const juce::File& f, double sr)
-    {
-        stopRecording();
-        f.getParentDirectory().createDirectory();
-        auto stream = f.createOutputStream();
-        if (! stream) return false;
-        juce::WavAudioFormat wav;
-        auto* w = wav.createWriterFor (stream.get(), sr, 2, 24, {}, 0);
-        if (! w) return false;
-        stream.release();  // the writer owns it now
-        recThread.startThread();
-        auto tw = std::make_unique<juce::AudioFormatWriter::ThreadedWriter> (w, recThread, 32768);
-        const juce::SpinLock::ScopedLockType lock (writerLock);
-        writer = std::move (tw);
-        return true;
-    }
-    void stopRecording()
-    {
-        std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> old;
-        { const juce::SpinLock::ScopedLockType lock (writerLock); old = std::move (writer); }
-        old.reset();  // flushes and closes the file
-    }
-    bool isRecording() { const juce::SpinLock::ScopedLockType lock (writerLock); return writer != nullptr; }
-    ~TapNode() override { stopRecording(); }
 
 private:
-    juce::SpinLock writerLock;
-    std::unique_ptr<juce::AudioFormatWriter::ThreadedWriter> writer;
-    juce::TimeSliceThread recThread { "rec" };
+    double sr = 48000, phase = 0;
+    int clickLeft = 0;
+    float clickFreq = 1000;
+
+    void addClick (juce::AudioBuffer<float>& b, int n)
+    {
+        const double spb = sr * 60.0 / juce::jmax (20.0, transport->bpm.load());
+        const auto pos = transport->blockPos;
+        for (int i = 0; i < n; ++i)
+        {
+            const double beat = (double) (pos + i) / spb;
+            if (beat - std::floor (beat) < 1.0 / spb)  // first sample of a beat
+            {
+                clickLeft = (int) (sr * 0.03);
+                clickFreq = ((juce::int64) std::floor (beat)) % 4 == 0 ? 1500.0f : 1000.0f;
+                phase = 0;
+            }
+            if (clickLeft > 0)
+            {
+                const float env = (float) clickLeft / (float) (sr * 0.03);
+                const float v = 0.35f * env * env * (float) std::sin (phase);
+                phase += juce::MathConstants<double>::twoPi * clickFreq / sr;
+                --clickLeft;
+                for (int c = 0; c < b.getNumChannels(); ++c) b.addSample (c, i, v);
+            }
+        }
+    }
 };
 
 //==============================================================================
