@@ -882,15 +882,18 @@ function applyView() {
   try { localStorage.setItem("vl.views", JSON.stringify(views)); } catch {}
 }
 const toWorld = (cx, cy) => { const r = canvas.getBoundingClientRect(); return { x: (cx - r.left - view.x) / view.z, y: (cy - r.top - view.y) / view.z }; };
-let lastWheel = 0;
+let lastWheel = 0, zoomSettle = 0;
 canvas.addEventListener("wheel", (e) => {
   if (e.target.closest(".fx-bar")) return;
   e.preventDefault();
   lastWheel = performance.now();
   const r = canvas.getBoundingClientRect(), px = e.clientX - r.left, py = e.clientY - r.top;
-  const z = clamp(view.z * Math.exp(-e.deltaY * 0.0015), 0.35, 1.8);
+  const z = clamp(view.z * Math.exp(-e.deltaY * 0.0015), 0.25, 3);
   view.x = px - ((px - view.x) * z) / view.z; view.y = py - ((py - view.y) * z) / view.z; view.z = z;
   applyView();
+  world.style.willChange = "transform";   // cheap while zooming: the browser just scales the last picture
+  clearTimeout(zoomSettle);
+  zoomSettle = setTimeout(() => { if (view.z <= 1.5) world.style.willChange = "auto"; }, 220);   // shortcut: above 150% it stays at the last sharp picture
 }, { passive: false });
 const fxNodes = () => (S?.nodes || []).filter((n) => n.track === curTrack);
 const fxIds = () => new Set(fxNodes().map((n) => n.id));
@@ -1227,13 +1230,16 @@ function syncEditor() {
     return;
   }
   const w = openEd.w, h = openEd.h;   // slot is the plugin's own size; at 100% zoom it matches pixel for pixel
-  if (slot.style.width !== `${w}px`) { slot.style.width = `${w}px`; slot.style.height = `${h}px`; el.style.width = `${w + 24}px`; drawWires(); }
+  if (slot.style.width !== `${w}px` || slot.style.height !== `${h}px`) { slot.style.width = `${w}px`; slot.style.height = `${h}px`; el.style.width = `${w + 24}px`; drawWires(); }
   const r = slot.getBoundingClientRect(), c = canvas.getBoundingClientRect(), bar = $(".fx-bar").getBoundingClientRect();
   const moving = (gesture && gesture.type !== "wire") || performance.now() - lastWheel < 300 || world.style.transition;
   const covered = moving || Math.abs(view.z - 1) > 0.01 || $$(".sheet").some((x) => !x.hidden) || !$("#menu").hidden || !$("#pop").hidden || !$("#ghost").hidden;
-  const inside = r.left >= c.left && r.top >= bar.bottom && r.right <= c.right + 1 && r.bottom <= c.bottom + 1;
-  liveShown = inside && !covered;
-  const msg = { type: "rect", node: openEd.id, x: Math.round(r.left), y: Math.round(r.top), visible: liveShown };
+  // The engine clips the plugin to the canvas (below the bar), so it may stick out; it only needs to be partly on view.
+  const top = Math.max(c.top, bar.bottom);
+  const clip = { cx: Math.round(c.left), cy: Math.round(top), cw: Math.round(c.width), ch: Math.round(c.bottom - top) };
+  const onView = r.right > clip.cx + 40 && r.left < clip.cx + clip.cw - 40 && r.bottom > clip.cy + 40 && r.top < clip.cy + clip.ch - 40;
+  liveShown = onView && !covered;
+  const msg = { type: "rect", node: openEd.id, x: Math.round(r.left), y: Math.round(r.top), visible: liveShown, ...clip };
   const key = JSON.stringify(msg);
   if (key !== lastRect) { lastRect = key; edSend(msg); }
 }
@@ -1244,20 +1250,12 @@ nodesEl.addEventListener("pointerdown", (e) => {   // touching the picture bring
 });
 function revealOpen() {
   const el = openEd && nodeEls.get(openEd.id); if (!el) return;
-  const c = canvas.getBoundingClientRect(), top = $(".fx-bar").getBoundingClientRect().bottom;
-  if (Math.abs(view.z - 1) > 0.01) {   // zoom to 100% keeping the node's top-left where it is on screen
-    const n = S.nodes.find((m) => m.id === openEd.id), p = pos(n);
-    const sx = view.x + p.x * view.z, sy = view.y + p.y * view.z;
-    view.z = 1; view.x = sx - p.x; view.y = sy - p.y;
-  }
-  const w = el.offsetWidth, h = el.offsetHeight, n2 = S.nodes.find((m) => m.id === openEd.id), p2 = pos(n2);
-  const r = { left: c.left + view.x + p2.x, top: c.top + view.y + p2.y, right: c.left + view.x + p2.x + w, bottom: c.top + view.y + p2.y + h };
-  let dx = 0, dy = 0;
-  if (r.right > c.right - 16) dx = c.right - 16 - r.right;
-  if (r.left + dx < c.left + 16) dx = c.left + 16 - r.left;
-  if (r.bottom > c.bottom - 16) dy = c.bottom - 16 - r.bottom;
-  if (r.top + dy < top + 12) dy = top + 12 - r.top;
-  view.x += dx; view.y += dy;
+  const n = S.nodes.find((m) => m.id === openEd.id), p = pos(n);
+  // Live plugins are drawn at their own size: only the zoom changes (to 100%, node's top-left stays put); no panning,
+  // whatever sticks out of the canvas is clipped.
+  if (Math.abs(view.z - 1) <= 0.01) return;
+  const sx = view.x + p.x * view.z, sy = view.y + p.y * view.z;
+  view.z = 1; view.x = sx - p.x; view.y = sy - p.y;
   world.style.transition = "transform .45s var(--ease)"; applyView();
   setTimeout(() => (world.style.transition = ""), 470);
 }

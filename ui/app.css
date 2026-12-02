@@ -151,7 +151,7 @@ kbd { font-family: var(--mono); font-size: 10px; color: var(--faint); border: 1p
   background-size: var(--grid, 24px) var(--grid, 24px); background-position: var(--gx, 0) var(--gy, 0);
 }
 .canvas.panning { cursor: grabbing; }
-.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+.world { position: absolute; left: 0; top: 0; transform-origin: 0 0; }  /* will-change only while zooming (app.js) */
 .wires { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; }
 .wire { fill: none; stroke: var(--wire); stroke-width: 2; stroke-linecap: round; opacity: .55; transition: opacity .2s var(--ease), stroke .2s var(--ease); }
 .wire-hit { fill: none; stroke: transparent; stroke-width: 16; pointer-events: stroke; cursor: pointer; }

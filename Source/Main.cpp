@@ -8,7 +8,7 @@ extern "C" __declspec (dllimport) long __stdcall DwmSetWindowAttribute (void*, u
 
 static File appDir()   { return File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("VocalLive"); }
 static File uiDir()    { return File::getSpecialLocation (File::currentExecutableFile).getSiblingFile ("ui"); }
-bool vlCaptureScreen (int x, int y, int w, int h, std::vector<uint32_t>& out);  // WinCapture.cpp
+bool vlCaptureWindow (void* hwnd, int x, int y, int w, int h, std::vector<uint32_t>& out);  // WinCapture.cpp
 int vlProcessMemoryMB();                                                         // WinCapture.cpp
 static File snapsDir() { return appDir().getChildFile ("snaps"); }
 static File shotsDir() { return File::getSpecialLocation (File::userApplicationDataDirectory).getChildFile ("Rummage").getChildFile ("shots"); }
@@ -91,6 +91,29 @@ private:
     std::unique_ptr<AudioProcessorEditor> editor;
     uint32 editorUid = 0;
     int captureTick = 0;
+    // The plugin lives inside its own native child window sized to the canvas: Windows clips it there,
+    // so a plugin bigger than the visible canvas can still be shown without covering the page around it.
+    // Paints the plugin's last picture behind it, so while the real UI starts drawing you see the picture, never white.
+    struct Holder final : Component
+    {
+        Image picture;
+        Rectangle<int> area;  // where the whole editor sits inside the holder
+        void paint (Graphics& g) override { g.fillAll (Colour (0xff1c1c20)); }
+        // Over the editor's own black fill, but still under the plugin's native window once that paints.
+        void paintOverChildren (Graphics& g) override
+        {
+            if (picture.isValid()) g.drawImage (picture, area.toFloat(), RectanglePlacement::stretchToFit);
+        }
+    };
+    Holder holder;
+
+    void ensureHolder()
+    {
+        if (holder.isOnDesktop() || getPeer() == nullptr) return;
+        holder.setOpaque (true);  // a per-pixel-transparent child window gets offset by the parent's screen position in JUCE
+        holder.addToDesktop (0, getPeer()->getNativeHandle());
+        holder.setVisible (false);
+    }
 
     void openEditor (uint32 uid, AudioProcessor* p)
     {
@@ -100,7 +123,10 @@ private:
         if (! ed) return;
         editor.reset (ed);
         editorUid = uid;
-        addChildComponent (*editor);  // hidden until the page tells us where the slot is
+        ensureHolder();
+        holder.picture = ImageFileFormat::loadFrom (host.snapFile (uid));
+        holder.addAndMakeVisible (*editor);
+        holder.setVisible (false);  // hidden until the page tells us where the slot is
         editor->addComponentListener (this);
         captureTick = 150;  // first picture ~0.5 s after it shows, so the node never falls back to black
         announceEditor();
@@ -117,7 +143,8 @@ private:
         if (! editor) return;
         if (snapshot) capture();
         editor->removeComponentListener (this);
-        removeChildComponent (editor.get());
+        holder.setVisible (false);
+        holder.removeChildComponent (editor.get());
         editor.reset();
         editorUid = 0;
         announceEditor();
@@ -126,15 +153,23 @@ private:
 
     void componentMovedOrResized (Component&, bool, bool wasResized) override { if (wasResized) announceEditor(); }
 
-    // Grab what is on screen (works for GPU-drawn plugins too) and keep it as the node's picture.
+    // Grab the plugin's area from the screen (only when nothing covers it) and keep it as the node's picture.
     void capture()
     {
-        if (! editor || ! editor->isShowing() || ! Process::isForegroundProcess()) return;
+        auto* peer = getPeer();
+        if (! editor || ! holder.isVisible() || peer == nullptr) return;
+        if (! holder.getScreenBounds().contains (editor->getScreenBounds())) return;  // partly clipped: keep the last full picture
         auto file = host.snapFile (editorUid);
         if (file == File()) return;
         const auto r = Desktop::getInstance().getDisplays().logicalToPhysical (editor->getScreenBounds());
         std::vector<uint32_t> px;
-        if (! vlCaptureScreen (r.getX(), r.getY(), r.getWidth(), r.getHeight(), px)) return;
+        if (! vlCaptureWindow (peer->getNativeHandle(), r.getX(), r.getY(), r.getWidth(), r.getHeight(), px)) return;
+        {   // a plugin still loading (or not painting) shows one flat colour: keep the previous picture instead
+            size_t same = 0;
+            const size_t step = jmax ((size_t) 1, px.size() / 4000);
+            for (size_t i = 0; i < px.size(); i += step) same += (px[i] & 0xffffffu) == (px[0] & 0xffffffu);
+            if (same * step > px.size() * 97 / 100) return;
+        }
         Image img (Image::ARGB, r.getWidth(), r.getHeight(), false);
         {
             Image::BitmapData bd (img, Image::BitmapData::writeOnly);
@@ -144,11 +179,14 @@ private:
                 for (int x = 0; x < r.getWidth(); ++x) row[x] = px[(size_t) y * (size_t) r.getWidth() + (size_t) x] | 0xff000000u;  // DIB BGRA = JUCE ARGB
             }
         }
-        file.getParentDirectory().createDirectory();  // full physical resolution: stays sharp when zoomed
+        const int longest = jmax (img.getWidth(), img.getHeight()), cap = 1400;  // big editors stay cheap to save and to show
+        if (longest > cap)
+            img = img.rescaled (img.getWidth() * cap / longest, img.getHeight() * cap / longest, Graphics::mediumResamplingQuality);
+        file.getParentDirectory().createDirectory();
         file.deleteFile();
         FileOutputStream out (file);
-        JPEGImageFormat jpg; jpg.setQuality (0.95f);
-        if (out.openedOk() && jpg.writeImageToStream (img, out)) { out.flush(); host.snapTaken(); }
+        JPEGImageFormat jpg; jpg.setQuality (0.88f);
+        if (out.openedOk() && jpg.writeImageToStream (img, out)) { out.flush(); holder.picture = img; host.snapTaken(); }
     }
 
     void editorCommand (const var& c)
@@ -157,10 +195,18 @@ private:
         if (t == "close") closeEditor (true);
         else if (t == "rect" && editor && (int) c["node"] == (int) editorUid)
         {
-            editor->setTopLeftPosition ((int) c["x"], (int) c["y"]);
             const bool show = (bool) c["visible"];
-            if (show && ! editor->isVisible()) { editor->setVisible (true); editor->toFront (false); }
-            else if (! show && editor->isVisible()) { capture(); editor->setVisible (false); }
+            if (! show && holder.isVisible()) { capture(); holder.setVisible (false); }  // picture first, while it is still where it was
+            if (! show) return;
+            // clip rect arrives in page (= this component's) coordinates; a child window is placed in its parent's client coordinates
+            const Rectangle<int> clip ((int) c["cx"], (int) c["cy"], jmax (1, (int) c["cw"]), jmax (1, (int) c["ch"]));
+            const Rectangle<int> ed ((int) c["x"], (int) c["y"], editor->getWidth(), editor->getHeight());
+            const auto shown = clip.getIntersection (ed);  // only the visible part: the rest of the canvas keeps its clicks
+            if (shown.isEmpty()) { holder.setVisible (false); return; }
+            holder.setBounds (getTopLevelComponent()->getLocalArea (this, shown));
+            editor->setTopLeftPosition (ed.getX() - shown.getX(), ed.getY() - shown.getY());
+            holder.area = editor->getBounds();
+            if (! holder.isVisible()) { holder.setVisible (true); holder.toFront (false); }
         }
     }
 
@@ -177,7 +223,7 @@ private:
             if (! ModifierKeys::getCurrentModifiersRealtime().isLeftButtonDown() || w == nullptr) dragging = false;
             else w->setTopLeftPosition (dragWin + (Desktop::getMousePosition() - dragMouse));
         }
-        if (editor && editor->isVisible() && ++captureTick % 180 == 0) capture();  // every ~3 s keep the picture fresh
+        if (editor && holder.isVisible() && ++captureTick % 360 == 0) capture();  // every ~6 s keep the picture fresh
     }
 
     // Custom title bar lives in HTML; these are its window controls.
@@ -250,7 +296,7 @@ class App final : public JUCEApplication
 {
 public:
     const String getApplicationName() override { return "VOCAL LIVE"; }
-    const String getApplicationVersion() override { return "1.2.0"; }
+    const String getApplicationVersion() override { return "1.2.1"; }
     bool moreThanOneInstanceAllowed() override { return getCommandLineParameterArray().contains ("--scan"); }
     void anotherInstanceStarted (const String&) override
     {
