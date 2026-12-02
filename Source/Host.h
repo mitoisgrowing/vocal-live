@@ -1226,6 +1226,7 @@ private:
             if (feeders.empty()) uLink (t->in, n, 0);
             uLink (n, t->out, 0);
         }
+        if (c.hasProperty ("sc")) uSetSc (n, (uint32) (int) c["sc"]);  // dragged from a sidechain port in Mezcla
         wireAll();
     }
 

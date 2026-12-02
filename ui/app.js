@@ -576,41 +576,99 @@ lanesInner.addEventListener("contextmenu", (e) => {
 // Mixer (Mezcla)
 // =====================================================================================
 const strips = $("#strips");
-function stripHTML(t) {
-  const returns = S.tracks.filter((r) => r.type === "return");
-  const sends = t.type === "return" ? "" : returns.map((r) => {
-    const s = t.sends.find((x) => x.ret === r.id);
-    return `<label class="send" title="Envío a ${esc(r.name)}"><span>${esc(r.name)}</span><output>${dbText(s ? s.db : -60)}</output><input type="range" min="-60" max="6" step="0.5" data-send="${r.id}" value="${s ? s.db : -60}"></label>`;
-  }).join("");
-  return `
-    <i class="st-colour" style="background:${t.colour}"></i>
-    <div class="st-name" title="${esc(t.name)}">${esc(t.name)}</div>
-    <button class="st-fx" data-sact="fx" title="Efectos">${t.chain.length ? t.chain.map((n) => `<span>${esc(n)}</span>`).join("") : '<em>Sin efectos</em>'}</button>
-    <div class="st-sends">${sends || (t.type === "return" ? '<em class="st-note">Retorno</em>' : "")}</div>
-    <label class="st-pan" title="Panorama"><input type="range" min="-1" max="1" step="0.01" data-sctl="pan"></label>
-    <div class="st-fader">
-      <input type="range" class="vfader" min="-60" max="6" step="0.5" data-sctl="volume">
-      <div class="vmeter v" data-lv="t${t.id}out"><i></i><i></i></div>
+// Custom controls: .knob (pan, sends) and .fader (volume, master). Value lives in data-v.
+const panText = (p) => (Math.abs(p) < 0.005 ? "C" : `${p < 0 ? "L" : "R"} ${Math.round(Math.abs(p) * 100)}`);
+const arcPath = (a, b, r = 15) => {
+  if (b - a < 0.5) return "";
+  const p = (d) => `${(20 + r * Math.sin((d * Math.PI) / 180)).toFixed(2)} ${(20 - r * Math.cos((d * Math.PI) / 180)).toFixed(2)}`;
+  return `M${p(a)}A${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${p(b)}`;
+};
+function knobHTML(k, label, attrs, min, max, def, title) {
+  return `<div class="knob" data-k="${k}" ${attrs} data-min="${min}" data-max="${max}" data-def="${def}" data-v="${def}" title="${esc(title)}" tabindex="0">
+    <svg viewBox="0 0 40 40"><path class="kn-track" d="${arcPath(-135, 135)}"/><path class="kn-arc"/><line class="kn-ptr" x1="20" y1="13" x2="20" y2="7"/></svg>
+    <span class="kn-label" >${esc(label)}</span><output class="kn-val mono"></output></div>`;
+}
+const FADER_TICKS = [12, 6, 0, -6, -12, -24, -36, -48];
+function faderHTML(k, min, max, lv, title) {
+  const y = (db) => (((max - db) / (max - min)) * 100).toFixed(2);
+  const ticks = FADER_TICKS.filter((d) => d <= max && d > min)
+    .map((d) => `<span style="top:${y(d)}%"${d === 0 ? ' class="zero"' : ""}>${d > 0 ? "+" + d : d}</span>`).join("");
+  return `<div class="fader-wrap">
+    <div class="fd-scale">${ticks}<span style="top:100%">-∞</span></div>
+    <div class="fader" data-k="${k}" data-min="${min}" data-max="${max}" data-def="0" data-v="0" title="${esc(title)}" tabindex="0">
+      <i class="fd-rail"></i><i class="fd-fill"></i><i class="fd-zero" style="top:${y(0)}%"></i><b class="fd-cap"></b>
     </div>
+    <div class="fd-mcol" title="Nivel de salida (0 dBFS arriba)"><div class="vmeter v" data-lv="${lv}" style="top:${y(0)}%"><i></i><i></i></div></div>
+  </div>`;
+}
+function setCtl(el, v) {
+  const min = +el.dataset.min, max = +el.dataset.max;
+  v = clamp(+v, min, max); el.dataset.v = v;
+  const f = (v - min) / (max - min);
+  if (el.classList.contains("fader")) {
+    el.style.setProperty("--f", f);
+    const out = el.closest(".strip")?.querySelector(".st-db");
+    if (out) { out.textContent = `${dbText(v)} dB`; out.classList.toggle("hot", v > 0.05); }
+    return;
+  }
+  if (el.classList.contains("hs")) {
+    el.style.setProperty("--f", f);
+    $(".hs-val", el).textContent = v <= -59.9 ? "Apagado" : `${dbText(v)} dB`;
+    el.classList.toggle("off", v <= -59.9);
+    return;
+  }
+  const a = -135 + 270 * f, from = el.dataset.k === "pan" ? 0 : -135;
+  $(".kn-arc", el).setAttribute("d", arcPath(Math.min(from, a), Math.max(from, a)));
+  $(".kn-ptr", el).setAttribute("transform", `rotate(${a.toFixed(1)} 20 20)`);
+  $(".kn-val", el).textContent = el.dataset.k === "pan" ? panText(v) : `${dbText(v)} dB`;
+  el.classList.toggle("off", el.dataset.k === "send" && v <= -59.9);
+}
+function applyCtl(el, v) {
+  setCtl(el, v); v = +el.dataset.v;
+  const k = el.dataset.k, id = +el.closest(".strip").dataset.id;
+  if (k === "master") send("outputGain", { db: v });
+  else if (k === "volume" || k === "pan") send("setTrack", { track: id, key: k, value: v });
+  else if (k === "send") send("setSend", { track: id, ret: +el.dataset.ret, db: v });
+}
+function stripHTML(t) {
+  const ret = t.type === "return";
+  const sends = ret ? "" : S.tracks.filter((r) => r.type === "return").map((r) => `
+    <div class="hs" data-k="send" data-ret="${r.id}" data-min="-60" data-max="6" data-def="-60" data-v="-60" tabindex="0"
+      title="Envío a ${esc(r.name)}. Arrastra a los lados, rueda (Mayús = fino); doble clic lo apaga">
+      <span class="hs-name">${esc(r.name)}</span><output class="hs-val mono"></output><i class="hs-bar"><i></i></i></div>`).join("");
+  const fx = t.chain.slice(0, 4).map((n, i) => `<li><b>${i + 1}</b><span>${esc(n)}</span></li>`).join("")
+    + (t.chain.length > 4 ? `<li class="more">+${t.chain.length - 4} más</li>` : "");
+  return `
+    <i class="st-colour"></i>
+    <header class="st-head"><div class="st-name" title="${esc(t.name)}">${esc(t.name)}</div><span class="st-type">${ret ? "Retorno" : "Audio"}</span></header>
+    <button class="st-fx" data-sact="fx" title="Abrir los efectos de esta pista">
+      <span class="st-cap">Efectos${t.chain.length ? `<em>${t.chain.length}</em>` : ""}</span>
+      ${t.chain.length ? `<ol>${fx}</ol>` : '<span class="st-empty">+ Añadir efectos</span>'}
+    </button>
+    <div class="st-pan">${knobHTML("pan", "Panorama", "", -1, 1, 0, "Panorama. Doble clic lo centra")}</div>
+    <span class="st-cap">Volumen</span>
+    ${faderHTML("volume", -60, 6, `t${t.id}out`, "Volumen. Arrastra, haz clic en el carril o usa la rueda (Mayús = fino); doble clic = 0 dB")}
     <output class="st-db mono"></output>
     <div class="st-btns">
-      <button class="tbtn" data-sact="mute">M</button><button class="tbtn solo" data-sact="solo">S</button>
-      ${t.type === "return" ? "" : '<button class="tbtn arm" data-sact="arm">●</button>'}
-    </div>`;
+      <button class="tbtn" data-sact="mute" title="Silenciar">M</button><button class="tbtn solo" data-sact="solo" title="Solo">S</button>
+      ${ret ? "" : '<button class="tbtn arm" data-sact="arm" title="Armar para grabar">●</button>'}
+    </div>
+    ${sends ? `<div class="st-sends2"><span class="st-cap">Envíos a retornos</span>${sends}</div>` : ""}
+    <div class="st-port" data-port="${t.id}" title="Sidechain: arrastra este punto hasta otra pista para que «${esc(t.name)}» la controle"></div>`;
 }
 function masterHTML() {
   return `
     <i class="st-colour" style="background:linear-gradient(90deg,#ff9a52,#d92d4a)"></i>
-    <div class="st-name">Máster</div>
-    <div class="st-master-info"><span class="dot" id="mDiscordDot"></span>Salida virtual<br><span class="st-note">Cascos + salida virtual + grabación</span></div>
+    <header class="st-head"><div class="st-name">Máster</div><span class="st-type">Salida</span></header>
+    <div class="st-master-info"><span><span class="dot" id="mDiscordDot"></span>Salida virtual</span><span class="st-note">Cascos, salida virtual y grabación</span></div>
     <label class="toggle"><input type="checkbox" id="mMonitor"><span></span>Escucharme</label>
-    <button class="rec" id="recBtn" title="Grabar la mezcla entera (lo que oye Discord)"><i></i><span id="recText">Grabar mezcla</span></button>
-    <div class="st-fader">
-      <input type="range" class="vfader" min="-24" max="12" step="0.5" id="mGain">
-      <div class="vmeter v" data-lv="master"><i></i><i></i></div>
-    </div>
+    <button class="rec" id="recBtn" title="Grabar la mezcla entera (lo que sale por la salida virtual)"><i></i><span id="recText">Grabar mezcla</span></button>
+    <span class="st-cap">Volumen</span>
+    ${faderHTML("master", -60, 12, "master", "Volumen del máster. Doble clic = 0 dB")}
     <output class="st-db mono" id="mDb"></output>`;
 }
+let ctlDrag = null, portDrag = null;
+const busy = (el) => ctlDrag?.el === el || el.dataset.editing;
 function renderMixer() {
   if (!S) return;
   const seen = new Set(), firstRet = ordered().find((t) => t.type === "return")?.id;
@@ -620,50 +678,129 @@ function renderMixer() {
     const sig = `${t.type}|${t.colour}|${t.name}|${t.chain.join(",")}|${S.tracks.filter((r) => r.type === "return").map((r) => r.id + r.name).join(",")}`;
     if (!el || el.dataset.sig !== sig) {
       if (!el) { el = document.createElement("div"); el.className = "strip"; el.dataset.id = t.id; strips.appendChild(el); }
-      el.dataset.sig = sig; el.innerHTML = stripHTML(t);
+      el.dataset.sig = sig; el.innerHTML = stripHTML(t); el.style.setProperty("--c", t.colour);
     }
     el.style.order = i;
     el.classList.toggle("first-ret", t.id === firstRet);
     el.classList.toggle("cur", t.id === curTrack);
-    const vol = $('[data-sctl="volume"]', el), pan = $('[data-sctl="pan"]', el);
-    if (document.activeElement !== vol) vol.value = t.volumeDb;
-    if (document.activeElement !== pan) pan.value = t.pan;
-    $(".st-db", el).textContent = `${dbText(+vol.value)} dB`;
+    el.classList.toggle("muted", t.mute);
+    for (const c of $$(".knob, .fader, .hs", el)) {
+      if (busy(c)) continue;
+      const k = c.dataset.k;
+      setCtl(c, k === "volume" ? t.volumeDb : k === "pan" ? t.pan : t.sends.find((x) => x.ret === +c.dataset.ret)?.db ?? -60);
+    }
     $('[data-sact="mute"]', el).classList.toggle("on", t.mute);
     $('[data-sact="solo"]', el).classList.toggle("on", t.solo);
     $('[data-sact="arm"]', el)?.classList.toggle("on", t.arm);
-    for (const s of $$("[data-send]", el)) {
-      const v = t.sends.find((x) => x.ret === +s.dataset.send);
-      if (document.activeElement !== s) { s.value = v ? v.db : -60; $("output", s.closest(".send")).textContent = dbText(+s.value); }
-    }
   });
   $$(".strip[data-id]", strips).forEach((el) => { if (!seen.has(+el.dataset.id)) el.remove(); });
   let m = $(".strip.master", strips);
   if (!m) {
     m = document.createElement("div"); m.className = "strip master"; m.innerHTML = masterHTML(); strips.appendChild(m);
-    $("#mGain").oninput = (e) => { send("outputGain", { db: +e.target.value }); $("#mDb").textContent = `${dbText(+e.target.value)} dB`; };
     $("#mMonitor").onchange = (e) => send("monitor", { value: e.target.checked });
     $("#recBtn").onclick = () => send("recordMix", { value: !recordingMix });
   }
   m.style.order = 9999;
-  if (document.activeElement !== $("#mGain")) $("#mGain").value = S.outputGainDb;
-  $("#mDb").textContent = `${dbText(+$("#mGain").value)} dB`;
+  const mf = $(".fader", m);
+  if (!busy(mf)) setCtl(mf, S.outputGainDb);
   $("#mMonitor").checked = S.monitor;
   bindMeters();
+  drawScLane();
 }
-strips.addEventListener("input", (e) => {
-  const el = e.target.closest(".strip[data-id]"); if (!el) return;
-  const id = +el.dataset.id;
-  if (e.target.dataset.sctl === "volume") { send("setTrack", { track: id, key: "volume", value: +e.target.value }); $(".st-db", el).textContent = `${dbText(+e.target.value)} dB`; }
-  if (e.target.dataset.sctl === "pan") send("setTrack", { track: id, key: "pan", value: +e.target.value });
-  if (e.target.dataset.send) { send("setSend", { track: id, ret: +e.target.dataset.send, db: +e.target.value }); $("output", e.target.closest(".send")).textContent = dbText(+e.target.value); }
+strips.addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  const port = e.target.closest(".st-port");
+  if (port) { e.preventDefault(); port.setPointerCapture(e.pointerId); portDrag = { src: +port.dataset.port, port }; strips.classList.add("sc-dragging"); return; }
+  if (e.target.closest(".kn-val, .hs-val, .val-edit")) return;   // the numbers are for double-click editing
+  const el = e.target.closest(".knob, .fader, .hs"); if (!el) return;
+  e.preventDefault(); el.setPointerCapture(e.pointerId); el.focus({ preventScroll: true });
+  const min = +el.dataset.min, max = +el.dataset.max, fader = el.classList.contains("fader");
+  const h = el.classList.contains("hs");
+  // A click on a bar or the fader rail jumps there, except with Shift (fine adjust from where it is).
+  if (!e.shiftKey && h) {
+    const r = $(".hs-bar", el).getBoundingClientRect();
+    applyCtl(el, Math.round((min + clamp((e.clientX - r.left) / r.width, 0, 1) * (max - min)) * 10) / 10);
+  } else if (!e.shiftKey && fader && !e.target.closest(".fd-cap")) {
+    const r = el.getBoundingClientRect();
+    applyCtl(el, Math.round((max - ((e.clientY - r.top) / r.height) * (max - min)) * 10) / 10);
+  }
+  ctlDrag = { el, h, x: e.clientX, y: e.clientY, v: +el.dataset.v,
+    px: h ? $(".hs-bar", el).clientWidth : fader ? el.clientHeight : 180 };
+  el.classList.add("drag");
 });
-strips.addEventListener("dblclick", (e) => {   // double-click a control = its default
-  const r = e.target.closest('input[type="range"]'); if (!r) return;
-  r.value = r.dataset.sctl === "pan" ? 0 : r.dataset.send ? -60 : 0;
-  r.dispatchEvent(new Event("input", { bubbles: true }));
+strips.addEventListener("pointermove", (e) => {
+  if (portDrag) { drawScLane(e); return; }
+  if (!ctlDrag) return;
+  // Incremental, so pressing or releasing Shift mid-drag never makes the value jump.
+  const d = ctlDrag, el = d.el, min = +el.dataset.min, max = +el.dataset.max, q = el.dataset.k === "pan" ? 100 : 10;
+  const delta = d.h ? e.clientX - d.x : d.y - e.clientY;
+  d.x = e.clientX; d.y = e.clientY;
+  d.v = clamp(d.v + (delta / d.px) * (max - min) * (e.shiftKey ? 0.1 : 1), min, max);
+  applyCtl(el, Math.round(d.v * q) / q);
 });
+const endCtl = (e) => {
+  if (portDrag) {
+    const { src } = portDrag; portDrag = null; strips.classList.remove("sc-dragging");
+    const dst = stripAtX(e.clientX);
+    drawScLane();
+    if (dst && dst !== src && e.type === "pointerup") offerSidechain(src, dst, e);
+  }
+  ctlDrag?.el.classList.remove("drag"); ctlDrag = null;
+};
+strips.addEventListener("pointerup", endCtl);
+strips.addEventListener("pointercancel", endCtl);
+strips.addEventListener("wheel", (e) => {
+  const el = e.target.closest(".knob, .fader, .hs"); if (!el) return;
+  e.preventDefault();
+  const step = el.dataset.k === "pan" ? (e.shiftKey ? 0.01 : 0.05) : e.shiftKey ? 0.1 : 0.5;
+  applyCtl(el, +el.dataset.v + (e.deltaY < 0 ? step : -step));
+}, { passive: false });
+strips.addEventListener("keydown", (e) => {
+  const el = e.target.closest(".knob, .fader, .hs"); if (!el || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)) return;
+  e.preventDefault(); e.stopPropagation();
+  const step = el.dataset.k === "pan" ? 0.05 : 0.5;
+  applyCtl(el, +el.dataset.v + (e.key === "ArrowUp" || e.key === "ArrowRight" ? step : -step));
+});
+strips.addEventListener("dblclick", (e) => {   // double-click a number = type it; a control = its default
+  if (e.target.closest(".val-edit")) return;
+  const out = e.target.closest(".st-db, .kn-val, .hs-val");
+  if (out) { const ctl = out.matches(".st-db") ? $(".fader", out.closest(".strip")) : out.closest(".knob, .hs"); if (ctl) editValue(out, ctl); return; }
+  const el = e.target.closest(".knob, .fader, .hs"); if (el) applyCtl(el, +el.dataset.def);
+});
+function parseVal(s, pan) {
+  s = s.trim().toUpperCase().replace(",", ".").replace(/\s*DB$/, "").trim();
+  if (pan) {
+    if (s === "C" || s === "") return 0;
+    const m = s.match(/^([LR])?\s*(-?\d+(?:\.\d+)?)$/); if (!m) return null;
+    const n = +m[2] / 100;
+    return m[1] === "L" ? -Math.abs(n) : m[1] === "R" ? Math.abs(n) : n;
+  }
+  if (/^-?(INF|∞|OFF|APAGADO)$/.test(s)) return -60;
+  const n = parseFloat(s);
+  return Number.isFinite(n) ? n : null;
+}
+console.assert(parseVal("L 35", true) === -0.35 && parseVal("r20", true) === 0.2 && parseVal("-3,5 dB") === -3.5 && parseVal("-inf") === -60 && parseVal("x") === null);
+function editValue(out, ctl) {
+  const pan = ctl.dataset.k === "pan", v = +ctl.dataset.v;
+  ctl.dataset.editing = 1;
+  const inp = document.createElement("input");
+  inp.className = "val-edit mono";
+  inp.value = pan ? panText(v) : v <= -59.9 ? "-inf" : v.toFixed(1);
+  inp.title = pan ? "Escribe C, L 30 o R 30 y pulsa Intro" : "Escribe los dB (p. ej. -6) y pulsa Intro; Esc cancela";
+  out.textContent = ""; out.appendChild(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = (ok) => {
+    if (done) return; done = true; delete ctl.dataset.editing;
+    const n = ok ? parseVal(inp.value, pan) : null;
+    if (n != null) applyCtl(ctl, n); else setCtl(ctl, v);
+  };
+  inp.onkeydown = (e) => { e.stopPropagation(); if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true);
+  inp.onpointerdown = (e) => e.stopPropagation();
+}
 strips.addEventListener("click", (e) => {
+  const link = e.target.closest(".sc-link");
+  if (link) { scLinkMenu(+link.dataset.node, e); return; }
   const el = e.target.closest(".strip[data-id]"); if (!el) return;
   const id = +el.dataset.id, t = trackById(id), b = e.target.closest("[data-sact]");
   selectTrack(id);
@@ -671,6 +808,61 @@ strips.addEventListener("click", (e) => {
   if (b.dataset.sact === "fx") openTrackFx(id);
   else send("setTrack", { track: id, key: b.dataset.sact, value: !t[b.dataset.sact] });
 });
+
+// ---------- Sidechain lane: cables under the strips, like FL's routing ----------
+const scSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+scSvg.classList.add("sc-lane"); strips.appendChild(scSvg);
+new ResizeObserver(() => drawScLane()).observe(strips);
+const stripCx = (id) => { const s = strips.querySelector(`.strip[data-id="${id}"]`); return s ? s.offsetLeft + s.offsetWidth / 2 : null; };
+function stripAtX(clientX) {
+  const x = clientX - strips.getBoundingClientRect().left + strips.scrollLeft;
+  const s = $$(".strip[data-id]", strips).find((el) => x >= el.offsetLeft - 7 && x <= el.offsetLeft + el.offsetWidth + 7);
+  return s ? +s.dataset.id : null;
+}
+function drawScLane(drag) {
+  if (!S) return;
+  const list = $$(".strip", strips); if (!list.length) return;
+  const top = Math.max(...list.map((s) => s.offsetTop + s.offsetHeight)), H = 92;
+  Object.assign(scSvg.style, { top: `${top}px`, width: `${strips.scrollWidth}px`, height: `${H}px` });
+  const links = S.nodes.filter((n) => n.scTrack && stripCx(n.scTrack) != null && stripCx(n.track) != null);
+  let html = "";
+  links.forEach((n, i) => {
+    const a = stripCx(n.scTrack), b = stripCx(n.track), depth = 26 + (i % 4) * 14, src = trackById(n.scTrack);
+    const d = a === b ? `M${a - 6} 0C${a - 34} ${depth * 1.3} ${a + 34} ${depth * 1.3} ${a + 6} 0` : `M${a} 0C${a} ${depth * 1.33} ${b} ${depth * 1.33} ${b} 0`;
+    html += `<g class="sc-link" data-node="${n.id}" style="--c:${src?.colour || "#ff6a3d"}">
+      <path class="sc-hit" d="${d}"/><path class="sc-wire" d="${d}"/><circle class="sc-end" cx="${b}" cy="3" r="3.5"/>
+      <text x="${(a + b) / 2}" y="${depth + 13}"><title>Clic para quitar o abrir</title>${esc(src?.name)} → ${esc(n.name)}</text></g>`;
+  });
+  if (drag && portDrag) {
+    const r = strips.getBoundingClientRect(), a = stripCx(portDrag.src);
+    const x = drag.clientX - r.left + strips.scrollLeft, y = drag.clientY - r.top + strips.scrollTop - top;
+    html += `<path class="sc-temp" d="M${a} 0C${a} ${Math.max(40, y)} ${x} ${Math.max(40, y)} ${x} ${y}"/>`;
+    const over = stripAtX(drag.clientX);
+    $$(".strip[data-id]", strips).forEach((s) => s.classList.toggle("sc-over", +s.dataset.id === over && over !== portDrag.src));
+  } else $$(".strip.sc-over", strips).forEach((s) => s.classList.remove("sc-over"));
+  if (!links.length && !portDrag) html += `<text class="sc-hint" x="24" y="40">Sidechain: arrastra el punto de debajo de una pista hasta otra para que la controle (p. ej. tu voz bajando la música).</text>`;
+  scSvg.innerHTML = html;
+}
+function offerSidechain(src, dst, e) {
+  const s = trackById(src), d = trackById(dst), cands = S.nodes.filter((n) => n.track === dst && n.sc);
+  const own = S.nodes.filter((n) => n.track === dst && n.kind !== "in" && n.kind !== "out");
+  const addDuck = () => send("addNode", { track: dst, kind: "duck", append: true, sc: src,
+    x: own.length ? Math.max(...own.map((n) => n.x)) + 40 : 320, y: own.length ? Math.max(...own.map((n) => n.y)) + 60 : 200 });
+  if (!cands.length) { addDuck(); toast(`Ducker añadido en «${d.name}»: «${s.name}» la bajará cuando suene`); return; }
+  popMenu([
+    ...cands.map((n) => ({ label: `${n.scTrack === src ? "✓ " : ""}${n.name} ← ${s.name}`, act: () => send("setSc", { node: n.id, track: src }) })),
+    { sep: true },
+    { label: "Nuevo Ducker", act: addDuck },
+  ], { x: e.clientX, y: e.clientY });
+}
+function scLinkMenu(id, e) {
+  const n = S.nodes.find((x) => x.id === id); if (!n) return;
+  popMenu([
+    { label: `Abrir efectos de «${trackById(n.track)?.name}»`, act: () => openTrackFx(n.track) },
+    { sep: true },
+    { label: "Quitar sidechain", danger: true, act: () => send("setSc", { node: n.id, track: 0 }) },
+  ], { x: e.clientX, y: e.clientY });
+}
 
 // =====================================================================================
 // Effects (Efectos): the patcher of one track
@@ -1456,7 +1648,7 @@ on("meters", (m) => {
   if (S && (m.playing !== S.transport.playing || m.recording !== S.transport.recording)) {
     S.transport.playing = m.playing; S.transport.recording = m.recording; renderTransport();
   }
-  $("#cpuPill").textContent = `CPU ${Math.round(m.cpu * 100)}% · RAM ${m.ram} MB`;
+  $("#cpuPill").innerHTML = `CPU <b class="fixn" style="width:4ch">${Math.round(m.cpu * 100)}%</b> · RAM <b class="fixn" style="width:5ch">${m.ram}</b> MB`;  // fixed widths: no jitter when digits change
   for (const id in m.music) {
     const [p, len] = m.music[id], el = nodeEls.get(+id); musicPos[id] = m.music[id];
     if (!el) continue;

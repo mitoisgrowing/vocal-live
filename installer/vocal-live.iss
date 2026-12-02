@@ -1,6 +1,6 @@
 ; Instalador de VOCAL LIVE (Inno Setup 6). Compilar: ISCC.exe installer\vocal-live.iss
 #define AppName "VOCAL LIVE"
-#define AppVersion "1.1.0"
+#define AppVersion "1.2.0"
 #define Src "..\build\VocalLive_artefacts\Release"
 
 [Setup]

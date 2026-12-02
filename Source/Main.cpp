@@ -250,7 +250,7 @@ class App final : public JUCEApplication
 {
 public:
     const String getApplicationName() override { return "VOCAL LIVE"; }
-    const String getApplicationVersion() override { return "1.1.0"; }
+    const String getApplicationVersion() override { return "1.2.0"; }
     bool moreThanOneInstanceAllowed() override { return getCommandLineParameterArray().contains ("--scan"); }
     void anotherInstanceStarted (const String&) override
     {
